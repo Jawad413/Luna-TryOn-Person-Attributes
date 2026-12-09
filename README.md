@@ -19,22 +19,50 @@ See `example_features.csv` for four illustrative rows (not measured predictions)
 
 ## Installation (Windows, Python 3.11)
 
-Clone the repository into your preferred directory, then open PowerShell there. For a new installation, a dedicated environment is recommended; the original developer may reuse the existing environment without reinstalling anything.
+The repository includes all eight required model and configuration files. Four binary weights (approximately 137 MB total) are managed by Git LFS. Install Git and [Git LFS](https://git-lfs.com/) first. If the repository is private, obtain collaborator access before cloning. For a new installation, use a dedicated environment; the original developer can reuse the existing working environment.
 
 ```powershell
+git lfs install
+git clone https://github.com/Jawad413/Luna-TryOn-Person-Attributes.git
+cd Luna-TryOn-Person-Attributes
+git lfs pull
+git lfs fsck
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python download_models.py
 python verify_models.py
 python -m unittest discover -s tests -v
 ```
 
 The requirements record observed package versions from the original Windows environment; pandas and OpenCV are ranges because exact usable distributions were not confirmed. A fresh installation has not been tested. If pip cannot resolve a package or its wheel, check platform/version availability rather than upgrading a shared environment. Use only one OpenCV distribution. No TensorFlow, FairFace, CUDA, scikit-learn or training dataset is needed. PyTorch CPU inference is supported; for CPU-specific PyTorch installation use the official instructions at https://pytorch.org/get-started/locally/ . An existing TensorFlow/NumPy conflict was worked around by temporarily blocking optional TensorFlow imports during model initialization; start a fresh Python process if TensorFlow has already been loaded. Do not use this module's initialization concurrently with other imports.
 
-### Original developer: reuse existing models on D:
+### Model files and Git LFS
 
-Extract the archive to `D:\Luna_TryOn_Person_Attributes`. From that folder run `powershell -ExecutionPolicy Bypass -File .\copy_models.ps1`, then `& 'C:\translator_app\venv\Scripts\python.exe' .\verify_models.py`. This copies eight files from their known C: locations without moving, modifying or reinstalling originals. The default download script is an alternative for colleagues without those local assets. Models, private test images and generated predictions are excluded from Git by default.
+No separate model download script is required. Use `git clone` followed by `git lfs pull` rather than the GitHub source ZIP, which may contain LFS pointer files instead of weights. `git lfs fsck` checks LFS objects; `python verify_models.py` records local file sizes and SHA-256 hashes. If a model is missing, check repository access and LFS quota and retry `git lfs pull`. Keep the eight files in their original locations:
+
+```text
+models/
+  selfie_multiclass_256x256.tflite
+  gender/
+    face-detection-retail-0004.xml
+    face-detection-retail-0004.bin
+    age-gender-recognition-retail-0013.xml
+    age-gender-recognition-retail-0013.bin
+  clothes/
+    config.json
+    preprocessor_config.json
+    model.safetensors
+```
+
+### Original developer: existing installation on D:
+
+The original developer can continue using the current project and environment without reinstalling:
+
+```powershell
+cd D:\Luna_TryOn_Person_Attributes
+& 'C:\translator_app\venv\Scripts\python.exe' .\verify_models.py
+& 'C:\translator_app\venv\Scripts\python.exe' .\person_attribute_extractor.py --input-dir input_images
+```
 
 ## Running inference
 
@@ -73,7 +101,7 @@ For repeated inference, instantiate once and reuse sequentially; close when fini
 
 Six garment types: Upper clothes (4), Pants (6), Dress (7), Skirt (5), Hat (1), Shoes (9 and 10 combined). Other model classes are not exported. A skirt is a separate lower-body garment; a dress is one upper/lower garment. Upper clothes does not distinguish T-shirts from sweaters. Same-type multiple garments and patterns are reduced to one dominant color. No height estimation. Scores are not calibrated accuracy estimates. FairFace is not selected.
 
-Baseline results: the individual modules ran locally on a small set of four or five images; appearance V4 accepted four of five, not a validated accuracy measure. The unified project reuses their algorithms but needs an end-to-end local regression test. Test on diverse adult photographs and consented ground truth before deployment.
+Baseline results: the individual modules ran locally on a small set of four or five images; appearance V4 accepted four of five, not a validated accuracy measure. The unified pipeline also ran locally and returned the agreed nine columns for five test images. Fresh-clone installation and broader accuracy evaluation remain outstanding. Test on diverse adult photographs and consented ground truth before deployment.
 
 ## Repository contents and model sources
 
@@ -82,8 +110,11 @@ Baseline results: the individual modules ran locally on a small set of four or f
 - `appearance_v4.py`: crop/flip routines and V4 settings
 - `schema.py`: feature order, vocabulary, validation
 - `requirements.txt`: dependency specification
-- `download_models.py`, `copy_models.ps1`, `verify_models.py`: setup and model inventory
+- `models/`: pretrained models and configuration files, with binary weights tracked by Git LFS
+- `verify_models.py`: model inventory and local SHA-256 checksums
+- `.gitattributes`: Git LFS tracking rules
+- `MODEL_SOURCES.md`: upstream sources and licensing notes
 - `tests/test_schema.py`: offline feature contract tests
 - `example_features.csv`: illustrative input table
 
-Pretrained weights (about 135 MiB total, excluding dependencies) are installed locally in `models/`, not committed. See `MODEL_SOURCES.md` for origins and licensing. `verify_models.py` records local SHA-256 checksums, allowing collaborators to compare exact weights. Do not redistribute model files without confirming terms. No independent rights to upstream weights or datasets are granted by this project.
+The selected weights are included via Git LFS. Local test images, generated outputs and virtual environments remain excluded from Git. See `MODEL_SOURCES.md` for upstream sources and licensing. Inclusion in this repository does not grant additional rights to third-party models. Confirm redistribution permissions before granting access to the weights and confirm commercial-use permissions before deployment.
