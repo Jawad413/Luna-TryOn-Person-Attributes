@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+models/**
+!models/.gitkeep
+input_images/**
+!input_images/.gitkeep
+output/**
+!output/.gitkeep
+.pytest_cache/

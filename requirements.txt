@@ -1,0 +1,15 @@
+# Versions from the working Windows Python 3.11 environment, except as noted.
+mediapipe==0.10.35
+openvino==2026.5.0
+numpy==2.4.6
+# Install exactly one OpenCV distribution. Actual cv2 runtime was 4.14.0;
+# the old package metadata also listed 4.10.0.84. Resolve a compatible wheel.
+opencv-contrib-python>=4.10,<5
+pillow==13.0.0
+torch==2.13.0
+torchvision==0.28.0
+transformers==5.15.1
+huggingface-hub==1.33.0
+safetensors==0.8.0
+# Pandas version was not recorded; use a NumPy 2-compatible release.
+pandas>=2.2.3,<4
