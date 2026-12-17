@@ -9,7 +9,8 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageOps
 from schema import FEATURE_COLUMNS, make_row
-from color_v2 import sample, representative, clothing_colors, MIN_PIXELS, MIN_FRACTION
+from export_multicolor_v5 import export, multicolor_record
+from color_v4 import sample, representative, clothing_colors, MIN_PIXELS, MIN_FRACTION
 from appearance_v4 import prepare, classify_tta, FACE_THRESHOLD, APPEARANCE_THRESHOLD, MIN_AGREEMENT, MIN_FACE_SIDE
 
 ROOT = Path(__file__).resolve().parent
@@ -23,7 +24,7 @@ class PersonAttributeExtractor:
         model_dir = Path(model_dir)
         missing = [str(model_dir / f) for f in MODEL_FILES if not (model_dir/f).is_file()]
         if missing:
-            raise FileNotFoundError('Missing model files; run download_models.py or copy_models.ps1:\n'+'\n'.join(missing))
+            raise FileNotFoundError('Missing model files; see README and verify_models.py:\n'+'\n'.join(missing))
         # Avoid the optional TensorFlow import that conflicted with NumPy on the original PC.
         # Only during import; do not alter installed packages or leave sys.modules patched.
         absent = 'tensorflow' not in sys.modules
@@ -84,29 +85,79 @@ class PersonAttributeExtractor:
             return 'Unknown', info
         score,x1,y1,x2,y2 = faces[0]
         info['face_detection_score'] = score
+        info['face_bbox_xyxy'] = [x1,y1,x2,y2]
         if min(x2-x1,y2-y1)<MIN_FACE_SIDE:
             return 'Unknown', info
         probs,idx,agreement,_ = classify_tta(bgr,(x1,y1,x2,y2),self.classifier,self.prob_port)
         info.update(model_score=float(probs[idx]), agreement=agreement)
         return (('Female','Male')[idx] if probs[idx]>=APPEARANCE_THRESHOLD and agreement>=MIN_AGREEMENT else 'Unknown'),info
 
-    def _skin_hair(self, rgb):
-        h,w=rgb.shape[:2]
-        result=self.segmenter.segment(self.mp.Image(image_format=self.mp.ImageFormat.SRGB,data=np.ascontiguousarray(rgb)))
-        cat=result.category_mask.numpy_view().copy().squeeze()
-        if cat.shape!=(h,w):
-            cat=cv2.resize(cat,(w,h),interpolation=cv2.INTER_NEAREST)
-        regions={}
-        for k,idx in [('face',3),('body',2),('hair',1)]:
-            conf=result.confidence_masks[idx].numpy_view().copy().squeeze()
-            if conf.shape!=(h,w):
-                conf=cv2.resize(conf,(w,h),interpolation=cv2.INTER_LINEAR)
-            regions[k]=sample(rgb,(cat==idx)&(conf>=0.70))
-        source='face' if regions['face'][1]>=MIN_PIXELS else 'body' if regions['body'][1]>=MIN_PIXELS else None
-        skin=representative(regions[source][0],'skin') if source else None
-        hp,n=regions['hair']
-        hair=representative(hp,'hair') if n>=max(MIN_PIXELS,h*w*MIN_FRACTION) else None
-        return skin,hair,{'skin_source':source,'skin':skin,'hair':hair}
+    def _segment_masks(self, rgb):
+        h,w = rgb.shape[:2]
+        result = self.segmenter.segment(self.mp.Image(
+            image_format=self.mp.ImageFormat.SRGB,
+            data=np.ascontiguousarray(rgb)))
+        cat = result.category_mask.numpy_view().copy().squeeze()
+        if cat.shape != (h,w):
+            cat = cv2.resize(cat,(w,h),interpolation=cv2.INTER_NEAREST)
+        confs = {}
+        for idx in (1,2,3):
+            conf = result.confidence_masks[idx].numpy_view().copy().squeeze()
+            if conf.shape != (h,w):
+                conf = cv2.resize(conf,(w,h),interpolation=cv2.INTER_LINEAR)
+            confs[idx] = conf
+        return cat, confs
+
+    def _skin_hair(self, rgb, face_box=None):
+        h,w = rgb.shape[:2]
+        cat, confs = self._segment_masks(rgb)
+        regions = {k: sample(rgb, (cat==idx)&(confs[idx]>=0.70))
+                   for k,idx in [('face',3),('body',2),('hair',1)]}
+        source = 'face' if regions['face'][1]>=MIN_PIXELS else 'body' if regions['body'][1]>=MIN_PIXELS else None
+        skin = representative(regions[source][0],'skin') if source else None
+        hp,n = regions['hair']
+        minimum = max(MIN_PIXELS, int(np.ceil(h*w*MIN_FRACTION)))
+        hair = representative(hp,'hair') if n>=minimum else None
+        diagnostic = {'full_image': {'category_pixels': int(np.count_nonzero(cat==1)),
+                                     'accepted_pixels': int(n),
+                                     'minimum_pixels': minimum,
+                                     'confidence_threshold': 0.70,
+                                     'max_hair_confidence': float(confs[1].max())},
+                      'source': 'full_image' if hair else None,
+                      'head_crop': None}
+        # Retry ONLY if the strict original mask failed and a single face was found.
+        # A crop makes small heads larger relative to the 256x256 segmenter input.
+        if hair is None and face_box is not None:
+            x1,y1,x2,y2 = map(int,face_box)
+            fw,fh = x2-x1,y2-y1
+            left = max(0, int(np.floor(x1-0.30*fw)))
+            right = min(w, int(np.ceil(x2+0.30*fw)))
+            top = max(0, int(np.floor(y1-0.70*fh)))
+            bottom = min(h, int(np.ceil(y2+0.15*fh)))
+            crop = rgb[top:bottom,left:right]
+            if min(crop.shape[:2]) >= 16:
+                try:
+                    cc, cf = self._segment_masks(crop)
+                    mask = (cc==1)&(cf[1]>=0.55)
+                    # Reject tiny isolated fragments, and require a coherent region.
+                    nc, components, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8),connectivity=8)
+                    if nc > 1:
+                        largest = 1 + int(np.argmax(stats[1:,cv2.CC_STAT_AREA]))
+                        mask = components == largest
+                    pixels, count = sample(crop,mask)
+                    crop_min = max(60, int(np.ceil(crop.shape[0]*crop.shape[1]*0.003)))
+                    mean_conf = float(cf[1][mask].mean()) if count else None
+                    diagnostic['head_crop'] = {'bbox_xyxy':[left,top,right,bottom],
+                        'category_pixels':int(np.count_nonzero(cc==1)),
+                        'accepted_pixels':int(count),'minimum_pixels':crop_min,
+                        'confidence_threshold':0.55,'mean_confidence':mean_conf}
+                    if count>=crop_min and mean_conf is not None and mean_conf>=0.65:
+                        hair = representative(pixels,'hair')
+                        diagnostic['source'] = 'head_crop'
+                except (ValueError, RuntimeError, cv2.error) as exc:
+                    diagnostic['head_crop'] = {'error':str(exc)}
+        return skin,hair,{'skin_source':source,'skin':skin,'hair':hair,
+                          'hair_mask_diagnostics':diagnostic}
 
     def _clothes(self,rgb):
         h,w=rgb.shape[:2]
@@ -133,9 +184,9 @@ class PersonAttributeExtractor:
                 continue
             full=cv2.resize(mask.astype(np.uint8),(w,h),interpolation=cv2.INTER_NEAREST).astype(bool)
             pixels,count=sample(rgb,full)
-            colors=clothing_colors(pixels) if len(pixels)>=100 else []
+            colors,color_info=clothing_colors(pixels, return_details=True) if len(pixels)>=100 else ([], {})
             garments[key]=colors[0]['name'] if colors else None
-            details[key]={'region_score':confidence,'pixels':count,'color_candidates':colors}
+            details[key]={'region_score':confidence,'pixels':count,'color_candidates':colors,'color_diagnostics':color_info}
         return garments,details
 
     def predict_with_details(self,image_path):
@@ -143,10 +194,16 @@ class PersonAttributeExtractor:
         with Image.open(image_path) as im:
             rgb=np.array(ImageOps.exif_transpose(im).convert('RGB'))
         gender,gender_info=self._appearance(rgb)
-        skin,hair,skin_info=self._skin_hair(rgb)
+        skin,hair,skin_info=self._skin_hair(rgb,gender_info.get('face_bbox_xyxy'))
         garments,clothes_info=self._clothes(rgb)
         row=make_row(gender,skin['name'] if skin else None,hair['name'] if hair else None,garments)
         return pd.DataFrame([row],columns=FEATURE_COLUMNS,dtype=str), {'image':str(image_path),'appearance':gender_info,'skin_hair':skin_info,'garments':clothes_info,'elapsed_ms':round((time.perf_counter()-start)*1000,2)}
+
+    def predict_with_multicolor(self, image_path):
+        """Return (nine-column classifier DataFrame, multicolor record) from one inference."""
+        features, details = self.predict_with_details(image_path)
+        record = multicolor_record(features.iloc[0].to_dict(), {**details, 'csv_row': 1})
+        return features, record
 
     def predict(self,image_path):
         """One row, exactly nine columns; no model scores or IDs."""
@@ -164,6 +221,7 @@ def main():
     group.add_argument('--input-dir',type=Path)
     parser.add_argument('--output',type=Path,default=ROOT/'output/person_attributes.csv')
     parser.add_argument('--model-dir',type=Path,default=ROOT/'models')
+    parser.add_argument('--multicolor', action='store_true', help='Also export optional multicolor JSON; never changes classifier CSV')
     args=parser.parse_args()
     paths=[args.image] if args.image else sorted(p for p in args.input_dir.iterdir() if p.is_file() and p.suffix.lower() in EXT)
     if not paths:
@@ -185,6 +243,10 @@ def main():
     sidecar=args.output.with_suffix('.diagnostics.json')
     sidecar.write_text(json.dumps({'successful':details,'errors':errors},indent=2),encoding='utf-8')
     print(f'Completed {len(rows)}/{len(paths)}. CSV: {args.output}\nDiagnostics: {sidecar}')
+    if args.multicolor:
+        multicolor_path = args.output.with_suffix('.multicolor.json')
+        export(args.output, sidecar, multicolor_path)
+        print(f'Multicolor: {multicolor_path}')
     return int(bool(errors))
 
 if __name__=='__main__':
