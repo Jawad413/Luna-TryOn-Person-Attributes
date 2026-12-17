@@ -10,6 +10,7 @@ import pandas as pd
 from PIL import Image, ImageOps
 from schema import FEATURE_COLUMNS, make_row
 from export_multicolor_v5 import export, multicolor_record
+from color_v7 import apply_pants_correction
 from color_v4 import sample, representative, clothing_colors, MIN_PIXELS, MIN_FRACTION
 from appearance_v4 import prepare, classify_tta, FACE_THRESHOLD, APPEARANCE_THRESHOLD, MIN_AGREEMENT, MIN_FACE_SIDE
 
@@ -196,6 +197,7 @@ class PersonAttributeExtractor:
         gender,gender_info=self._appearance(rgb)
         skin,hair,skin_info=self._skin_hair(rgb,gender_info.get('face_bbox_xyxy'))
         garments,clothes_info=self._clothes(rgb)
+        apply_pants_correction(garments, clothes_info)
         row=make_row(gender,skin['name'] if skin else None,hair['name'] if hair else None,garments)
         return pd.DataFrame([row],columns=FEATURE_COLUMNS,dtype=str), {'image':str(image_path),'appearance':gender_info,'skin_hair':skin_info,'garments':clothes_info,'elapsed_ms':round((time.perf_counter()-start)*1000,2)}
 

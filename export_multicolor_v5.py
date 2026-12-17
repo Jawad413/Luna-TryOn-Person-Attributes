@@ -17,10 +17,21 @@ def multicolor_record(row, item):
         candidates = sorted(detail.get('color_candidates', []), key=lambda c: c['share_percent'], reverse=True)
         # Keep the same V4 color candidates (including its existing cutoff).
         if candidates:
+            decision = detail.get('classifier_color_decision', {})
             if candidates[0]['name'].casefold() != row[key].casefold():
-                raise ValueError(f'Primary color mismatch for row {item["csv_row"]}, {key}.')
+                allowed = (key == 'pants' and decision.get('rule') == 'v7_charcoal_pants'
+                           and decision.get('baseline') == 'black'
+                           and decision.get('selected') == 'gray'
+                           and candidates[0]['name'].casefold() == 'black'
+                           and row[key].casefold() == 'gray'
+                           and any(c['name'].casefold() == 'gray' for c in candidates))
+                if not allowed:
+                    raise ValueError(f'Primary color mismatch for row {item["csv_row"]}, {key}.')
             features[key] = [c['name'].capitalize() for c in candidates]
-            garment_details[key] = {'region_score': detail.get('region_score'), 'colors': candidates}
+            garment_details[key] = {'region_score': detail.get('region_score'), 'colors': candidates,
+                                    'classifier_color': row[key]}
+            if decision:
+                garment_details[key]['classifier_color_decision'] = decision
         else:
             features[key] = []
             if row[key].casefold() not in ('none', 'unknown', ''):
